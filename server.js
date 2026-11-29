@@ -796,7 +796,7 @@ async function statementGroups(){
  const today=adelaideParts().date;
  for(const r of rows.filter(r=>r.record_type==="invoice"&&!r.payload.Deleted)){
   const v=D(r.payload), status=norm(v.Status), id=r.record_key.slice(8), number=String(v.Number||v.InvoiceNumber||id);
-  if(v.Deleted||["draft","0","paid","6","declined","cancelled","canceled","void","voided"].includes(status))continue;
+  if(v.Deleted||["paid","6","declined","cancelled","canceled","void","voided"].includes(status)||["paid","6"].includes(norm(v.PaymentStatus)))continue;
   const name=String(v.CustomerName||v.ClientName||"").trim();if(!name)continue;
   const matches=customers.filter(c=>norm(c.Name||c.CustomerName||c.CompanyName||c.DisplayName||c.ContactName)===norm(name));
   const invoiceEmail=norm(v.CustomerEmail), clientEmail=matches.length===1?norm(matches[0].Email||matches[0].EmailAddress):"";
@@ -805,12 +805,12 @@ async function statementGroups(){
   const total=cents(v.Total??v.GrandTotal??v.TotalAmount);
   const linked=payments.filter(p=>!p.Deleted&&[p.InvoiceId,p.InvoiceID,p.InvoiceKey,p.InvoiceNumber,p.InvoiceNo].some(k=>k!=null&&String(k)!==""&&[id,r.record_key,number].includes(String(k))));
   const paid=Math.max(cents(v.AmountPaid??v.PaidAmount??v.TotalPaid),linked.reduce((sum,p)=>sum+cents(p.Amount??p.PaymentAmount??p.AmountPaid),0));
-  const balance=Math.max(0,total-paid);if(!balance)continue;
+  const balance=Math.max(0,total-paid);
   if(!groups.has(key))groups.set(key,{key,name,email,items:[],total:0,paused:settings.get("statement-setting:"+key)?.Paused===true});
-  const g=groups.get(key),due=String(v.DueDate||v.PaymentDueDate||"").slice(0,10),issue=String(v.IssueDate||v.InvoiceDate||"").slice(0,10);
-  g.items.push({number,issue,due,total:total/100,paid:Math.min(total,paid)/100,balance:balance/100});g.total+=balance;
+  const g=groups.get(key),issue=String(v.IssueDate||v.InvoiceDate||"").slice(0,10),due=String(v.DueDate||v.PaymentDueDate||issue).slice(0,10);
+  g.items.push({id,number,issue,due,total:total/100,paid:Math.min(total,paid)/100,balance:balance/100,draft:["draft","0"].includes(status)&&!v.EmailSentUtc&&norm(v.EmailStatus)!=="sent",status:balance===0?"Awaiting paid confirmation":due&&due<today?"Overdue":"Unpaid"});g.total+=balance;
  }
- return [...groups.values()].map(g=>({...g,total:g.total/100,today})).sort((a,b)=>a.name.localeCompare(b.name));
+ return [...groups.values()].map(g=>({...g,items:g.items.sort((a,b)=>(a.due||"9999").localeCompare(b.due||"9999")),total:g.total/100,today})).sort((a,b)=>a.name.localeCompare(b.name));
 }
 function statementAge(g){
  const buckets=[0,0,0,0,0];
@@ -826,6 +826,7 @@ function statementPdf(g){return new Promise((resolve,reject)=>{
  for(const [label,amount] of statementAge(g))doc.text(label+": "+statementMoney(amount));doc.moveDown().text("Please refer to your original invoices for payment details. Thank you.");doc.end();
 });}
 async function statementSend(g,week){
+ g={...g,items:g.items.filter(i=>!i.draft&&i.balance>0)};g.total=g.items.reduce((sum,i)=>sum+i.balance,0);if(!g.items.length)return false;
  if(!g.email||!maintMailReady())throw Error("Email unavailable");
  const key="statement-send:"+week+":"+g.key;
  const claim=await Q("insert into records(record_key,record_type,payload) values($1,'statement_history',$2) on conflict do nothing",[key,{Name:g.name,Email:g.email,Date:g.today,Total:g.total,Status:"sending"}]);
@@ -843,12 +844,20 @@ async function statementTick(){
 app.get("/statements",(req,res)=>A(req,res,async()=>{
  const groups=await statementGroups(),history=(await Q("select payload from records where record_type='statement_history' order by updated_at desc limit 100")).rows;
  const token=req.session.statementToken||(req.session.statementToken=require("crypto").randomBytes(24).toString("hex"));
- const cards=groups.map(g=>'<div class=c><h3>'+E(g.name)+'</h3><p>'+E(g.email||"No valid email")+' · '+g.items.length+' outstanding invoice(s) · <b>'+E(statementMoney(g.total))+'</b></p><p><a href="/statements/'+g.key+'/pdf">Preview / download PDF</a></p><form method=post action="/statements/'+g.key+'"><input type=hidden name=token value="'+token+'"><button name=action value=send '+(!g.email||!maintMailReady()?"disabled":"")+'>Send now</button> <button name=action value=toggle>'+ (g.paused?"Enable weekly email":"Pause weekly email")+'</button></form></div>').join("");
- res.send(L("Statements",'<h1>Client statements</h1><div class=c>Weekly email: Monday 7 am Adelaide time · '+(maintMailReady()?"SMTP configured":"SMTP not configured")+'<p>'+groups.length+' outstanding accounts · '+E(statementMoney(groups.reduce((a,g)=>a+g.total,0)))+'</p><p>Drafts and paid invoices excluded. Review recipients before sending.</p></div>'+ (cards||"<p>No outstanding accounts.</p>")+'<h2>Recent send history</h2><div class=c>'+history.map(r=>{const v=D(r.payload);return '<p>'+E(v.Date)+' · '+E(v.Name)+' · '+E(v.Status)+' · '+E(statementMoney(v.Total))+'</p>'}).join("")+'</div>',req.session.user));
+ const cards=groups.map(g=>'<div class=c><h3>'+E(g.name)+'</h3><p>'+E(g.email||"No valid email")+' · '+g.items.length+' unmarked invoice(s) · <b>'+E(statementMoney(g.total))+'</b></p><div class=scroll><table><tr><th>Invoice</th><th>Due date</th><th>Status</th><th>Outstanding</th><th>Action</th></tr>'+g.items.map(i=>'<tr><td><a href="/invoice/view/'+encodeURIComponent(i.id)+'">'+E(i.number)+'</a></td><td>'+E(i.due||"Not recorded")+'</td><td>'+E(i.status+(i.draft?" (draft)":""))+'</td><td>'+E(statementMoney(i.balance))+'</td><td>'+(i.balance>0?'<a href="/invoice/payment/'+encodeURIComponent(i.id)+'">Record payment</a>':'<form method=post action="/statements/confirm-paid/'+encodeURIComponent(i.id)+'"><input type=hidden name=token value="'+token+'"><button>Mark paid</button></form>')+'</td></tr>').join("")+'</table></div><p><a href="/statements/'+g.key+'/pdf">Preview / download PDF</a></p><form method=post action="/statements/'+g.key+'"><input type=hidden name=token value="'+token+'"><button name=action value=send '+(!g.email||!maintMailReady()?"disabled":"")+'>Send now</button> <button name=action value=toggle>'+ (g.paused?"Enable weekly email":"Pause weekly email")+'</button></form></div>').join("");
+ res.send(L("Statements",'<h1>Client statements</h1><div class=c>Weekly email: Monday 7 am Adelaide time · '+(maintMailReady()?"SMTP configured":"SMTP not configured")+'<p>'+groups.length+' outstanding accounts · '+E(statementMoney(groups.reduce((a,g)=>a+g.total,0)))+'</p><p>All unmarked invoices remain visible, including drafts and zero-balance items awaiting confirmation. Paid and cancelled invoices are excluded. Drafts not sent to clients and zero-balance items are excluded from email reminders. Due date defaults to issue date, consistent with invoice view.</p></div>'+ (cards||"<p>No outstanding accounts.</p>")+'<h2>Recent send history</h2><div class=c>'+history.map(r=>{const v=D(r.payload);return '<p>'+E(v.Date)+' · '+E(v.Name)+' · '+E(v.Status)+' · '+E(statementMoney(v.Total))+'</p>'}).join("")+'</div>',req.session.user));
 }));
 app.get("/statements/:key/pdf",(req,res)=>A(req,res,async()=>{
  const g=(await statementGroups()).find(g=>g.key===req.params.key);if(!g)return res.sendStatus(404);
  res.type("pdf").set("Content-Disposition",'inline; filename="Greenair-Statement.pdf"').send(await statementPdf(g));
+}));
+app.post("/statements/confirm-paid/:id",(req,res)=>A(req,res,async()=>{
+ if(!req.session.statementToken||req.body.token!==req.session.statementToken)return res.sendStatus(403);
+ const key="invoice:"+req.params.id,r=(await Q("select payload from records where record_key=$1 and record_type=\'invoice\'",[key])).rows[0];if(!r)return res.sendStatus(404);
+ const original=JSON.stringify(r.payload),outer=r.payload,v=D(outer),state=await invoicePaymentState(req.params.id,v);if(state.balance>0)return res.status(409).send("Record the remaining payment first.");
+ v.Status="Paid";v.PaymentStatus="Paid";if(outer.Json!=null)outer.Json=typeof outer.Json==="string"?JSON.stringify(v):v;else Object.assign(outer,v);
+ const updated=await Q("update records set payload=$2,updated_at=now() where record_key=$1 and payload=$3::jsonb",[key,outer,original]);if(!updated.rowCount)return res.status(409).send("Invoice changed; refresh and try again.");
+ res.redirect("/statements");
 }));
 app.post("/statements/:key",(req,res)=>A(req,res,async()=>{
  if(!req.session.statementToken||req.body.token!==req.session.statementToken)return res.sendStatus(403);
