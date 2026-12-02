@@ -825,25 +825,23 @@ function statementPdf(g){return new Promise((resolve,reject)=>{
  if(doc.y>625)doc.addPage();doc.moveDown().font("Helvetica-Bold").fontSize(15).text("Total outstanding: "+statementMoney(g.total)).fontSize(11).font("Helvetica").moveDown();
  for(const [label,amount] of statementAge(g))doc.text(label+": "+statementMoney(amount));doc.moveDown().text("Please refer to your original invoices for payment details. Thank you.");doc.end();
 });}
-async function statementSend(g,week){
- g={...g,items:g.items.filter(i=>!i.draft&&i.balance>0)};g.total=g.items.reduce((sum,i)=>sum+i.balance,0);if(!g.items.length)return false;
- if(!g.email)throw Error("No valid client email");if(!maintMailReady())throw Error("SMTP credentials missing on Render");
- const key="statement-send:"+week+":"+g.key;
- const claim=await Q("insert into records(record_key,record_type,payload) values($1,'statement_history',$2) on conflict do nothing",[key,{Name:g.name,Email:g.email,Date:g.today,Total:g.total,Status:"sending"}]);
- if(!claim.rowCount)return false;
+// Private, expiring statement snapshots for customer email links.
+app.get("/statements/shared/:token",async(req,res)=>{
+ res.set("Cache-Control","no-store").set("Referrer-Policy","no-referrer").set("X-Robots-Tag","noindex, nofollow");
+ if(!/^[a-f0-9]{64}$/.test(req.params.token))return res.status(404).send("Link unavailable");
  try{
-  const pdf=await statementPdf(g);
-  const delivery=await maintEmail(g.email,"Greenair Account Statement - "+g.today,"Hi "+g.name+",\n\nPlease find attached your current account statement. Total outstanding: "+statementMoney(g.total)+".\n\nIf you have recently made payment, thank you.\n\nRegards,\nGreenair",[{filename:"Greenair-Statement-"+g.today+".pdf",content:pdf,contentType:"application/pdf"}]);
-  if(!delivery.accepted?.length)throw Error("Mail provider did not accept the recipient");
-  await Q("update records set payload=payload || $2::jsonb,updated_at=now() where record_key=$1",[key,JSON.stringify({Status:"sent",SentUtc:new Date().toISOString(),MessageId:delivery.messageId})]);return true;
- }catch(e){console.error("statement email failure",e.code||"ERROR",e.message);await Q("update records set payload=payload || $2::jsonb,updated_at=now() where record_key=$1",[key,JSON.stringify({Status:"failed - review before resending"})]);throw e;}
-}
+  const key="statement-share:"+statementHash(req.params.token);
+  const row=(await Q("select payload from records where record_key=$1 and record_type='statement_share' and (payload->>'ExpiresUtc')::timestamptz>now()",[key])).rows[0];
+  if(!row)return res.status(404).send("Link expired or unavailable");
+  res.type("pdf").set("Content-Disposition",'inline; filename="Greenair-Statement.pdf"').send(await statementPdf(row.payload.Statement));
+ }catch(e){console.error("statement share",e.message);res.status(503).send("Statement unavailable");}
+});
 app.get("/statements",(req,res)=>A(req,res,async()=>{
  const groups=await statementGroups(),history=(await Q("select payload from records where record_type='statement_history' order by updated_at desc limit 100")).rows;
  const token=req.session.statementToken||(req.session.statementToken=require("crypto").randomBytes(24).toString("hex"));
  const notice=req.session.statementNotice;delete req.session.statementNotice;
- const cards=groups.map(g=>'<div class=c><h3>'+E(g.name)+'</h3><p>'+E(g.email||"No valid email")+' · '+g.items.length+' unmarked invoice(s) · <b>'+E(statementMoney(g.total))+'</b></p><div class=scroll><table><tr><th>Invoice</th><th>Due date</th><th>Status</th><th>Outstanding</th><th>Action</th></tr>'+g.items.map(i=>'<tr><td><a href="/invoice/view/'+encodeURIComponent(i.id)+'">'+E(i.number)+'</a></td><td>'+E(i.due||"Not recorded")+'</td><td>'+E(i.status+(i.draft?" (draft)":""))+'</td><td>'+E(statementMoney(i.balance))+'</td><td>'+(i.balance>0?'<a href="/invoice/payment/'+encodeURIComponent(i.id)+'">Record payment</a>':'<form method=post action="/statements/confirm-paid/'+encodeURIComponent(i.id)+'"><input type=hidden name=token value="'+token+'"><button>Mark paid</button></form>')+'</td></tr>').join("")+'</table></div><p><a href="/statements/'+g.key+'/pdf">Preview / download PDF</a></p><form method=post action="/statements/'+g.key+'"><input type=hidden name=token value="'+token+'"><input type=hidden name=action value=send><button type=submit>Send now</button><p><small>'+E(!g.email?"No valid client email":!maintMailReady()?"Email configuration missing: SMTP credentials required":!g.items.some(i=>!i.draft&&i.balance>0)?"No eligible invoices: drafts and zero balances cannot be emailed":"Ready to send") +'</small></p></form></div>').join("");
- res.send(L("Statements",'<h1>Client statements</h1>'+(notice?'<div class=c role="status"><b>'+E(notice)+'</b></div>':'')+'<div class=c>Manual statement sending only · '+(maintMailReady()?"SMTP configured":"SMTP not configured")+'<p>'+groups.length+' outstanding accounts · '+E(statementMoney(groups.reduce((a,g)=>a+g.total,0)))+'</p><p>All unmarked invoices remain visible, including drafts and zero-balance items awaiting confirmation. Paid and cancelled invoices are excluded. Drafts not sent to clients and zero-balance items are excluded from manually emailed statements. Due date defaults to issue date, consistent with invoice view.</p></div>'+ (cards||"<p>No outstanding accounts.</p>")+'<h2>Recent send history</h2><div class=c>'+history.map(r=>{const v=D(r.payload);return '<p>'+E(v.Date)+' · '+E(v.Name)+' · '+E(v.Status)+' · '+E(statementMoney(v.Total))+'</p>'}).join("")+'</div>',req.session.user));
+ const cards=groups.map(g=>'<div class=c><h3>'+E(g.name)+'</h3><p>'+E(g.email||"No valid email")+' · '+g.items.length+' unmarked invoice(s) · <b>'+E(statementMoney(g.total))+'</b></p><div class=scroll><table><tr><th>Invoice</th><th>Due date</th><th>Status</th><th>Outstanding</th><th>Action</th></tr>'+g.items.map(i=>'<tr><td><a href="/invoice/view/'+encodeURIComponent(i.id)+'">'+E(i.number)+'</a></td><td>'+E(i.due||"Not recorded")+'</td><td>'+E(i.status+(i.draft?" (draft)":""))+'</td><td>'+E(statementMoney(i.balance))+'</td><td>'+(i.balance>0?'<a href="/invoice/payment/'+encodeURIComponent(i.id)+'">Record payment</a>':'<form method=post action="/statements/confirm-paid/'+encodeURIComponent(i.id)+'"><input type=hidden name=token value="'+token+'"><button>Mark paid</button></form>')+'</td></tr>').join("")+'</table></div><p><a href="/statements/'+g.key+'/pdf">Preview / download PDF</a></p><form method=post action="/statements/'+g.key+'"><input type=hidden name=token value="'+token+'"><input type=hidden name=action value=send><button type=submit '+(!g.email||!g.items.some(i=>!i.draft&&i.balance>0)?"disabled":"")+'>Email statement</button><p><small>'+E(!g.email?"No valid client email":!g.items.some(i=>!i.draft&&i.balance>0)?"No eligible invoices to email":"Opens your email app with a private statement link")+'</small></p></form></div>').join("");
+ res.send(L("Statements",'<h1>Client statements</h1>'+(notice?'<div class=c role="status"><b>'+E(notice)+'</b></div>':'')+'<div class=c>Manual statement emails via your email app<p>'+groups.length+' outstanding accounts · '+E(statementMoney(groups.reduce((a,g)=>a+g.total,0)))+'</p><p>All unmarked invoices remain visible, including drafts and zero-balance items awaiting confirmation. Paid and cancelled invoices are excluded. Drafts not sent to clients and zero-balance items are excluded from manually emailed statements. Due date defaults to issue date, consistent with invoice view.</p></div>'+ (cards||"<p>No outstanding accounts.</p>")+'<h2>Recent send history</h2><div class=c>'+history.map(r=>{const v=D(r.payload);return '<p>'+E(v.Date)+' · '+E(v.Name)+' · '+E(v.Status)+' · '+E(statementMoney(v.Total))+'</p>'}).join("")+'</div>',req.session.user));
 }));
 app.get("/statements/:key/pdf",(req,res)=>A(req,res,async()=>{
  const g=(await statementGroups()).find(g=>g.key===req.params.key);if(!g)return res.sendStatus(404);
@@ -859,11 +857,21 @@ app.post("/statements/confirm-paid/:id",(req,res)=>A(req,res,async()=>{
 }));
 app.post("/statements/:key",(req,res)=>A(req,res,async()=>{
  if(!req.session.statementToken||req.body.token!==req.session.statementToken)return res.sendStatus(403);
- const g=(await statementGroups()).find(g=>g.key===req.params.key);if(!g)return res.sendStatus(404);
  if(req.body.action!=="send")return res.sendStatus(400);
- console.info("Manual statement send requested");
- try{const sent=await statementSend(g,"manual-"+require("crypto").randomUUID());req.session.statementNotice=sent?"Statement email accepted by mail provider for "+g.email:"No eligible outstanding invoices to email.";}catch(e){console.error("statement send",e.code||"ERROR",e.message);req.session.statementNotice="Statement email failed: "+(e.code||e.message||"Unknown error")+". Check send history before retrying.";}
- req.session.save(err=>{if(err)return res.status(500).send("Could not save send result; check history before retrying.");res.redirect("/statements");});
+ const original=(await statementGroups()).find(g=>g.key===req.params.key);if(!original)return res.sendStatus(404);
+ const g={...original,items:original.items.filter(i=>!i.draft&&i.balance>0)};g.total=g.items.reduce((sum,i)=>sum+i.balance,0);
+ if(!g.email||!g.items.length)return res.status(400).send(L("Email statement",'<div class=c>No valid email or eligible outstanding invoices. <a href="/statements">Back</a></div>',req.session.user));
+ try{
+  const token=require("crypto").randomBytes(32).toString("hex"),key="statement-share:"+statementHash(token);
+  const snapshot={name:g.name,today:g.today,total:g.total,items:g.items.map(({number,issue,due,total,paid,balance})=>({number,issue,due,total,paid,balance}))};
+  await Q("insert into records(record_key,record_type,payload) values($1,'statement_share',$2)",[key,{ExpiresUtc:new Date(Date.now()+30*86400000).toISOString(),Statement:snapshot}]);
+  const view="https://greenair-invoice-v25-staging.onrender.com/statements/shared/"+token;
+  const subject="Greenair Account Statement - "+g.today;
+  const body=["Hi "+g.name+",","","Your Greenair account statement is available here:",view,"","Total outstanding: "+statementMoney(g.total),"This link expires in 30 days.","","Thank you,","Greenair"].join(String.fromCharCode(13,10));
+  const mailto="mailto:"+encodeURIComponent(g.email)+"?subject="+encodeURIComponent(subject)+"&body="+encodeURIComponent(body);
+  const html='<h1>Email statement</h1><div class=c><p>To: '+E(g.email)+'</p><p>Outstanding: '+E(statementMoney(g.total))+'</p><p>The email draft includes a private statement PDF link which expires in 30 days.</p><p><a href="'+E(mailto)+'">Open email app with statement link</a></p><p><a href="'+E(view)+'" target="_blank" rel="noopener noreferrer">Test customer statement link</a></p><p><a href="/statements">Back to statements</a></p><small>No email is sent until you press Send in your email app.</small></div>';
+  res.set("Cache-Control","no-store").set("Referrer-Policy","no-referrer").send(L("Email statement",html,req.session.user));
+ }catch(e){console.error("statement email draft",e.message);res.status(503).send(L("Email error",'<div class=c>Could not prepare the statement email. <a href="/statements">Back</a></div>',req.session.user));}
 }));
 
 const PORT=Number(process.env.PORT)||10000;app.listen(PORT,"0.0.0.0",()=>console.log(`Greenair Invoice listening on ${PORT}`));init().then(()=>{console.log("Database initialised");scheduledSnapshot();setInterval(scheduledSnapshot,SNAPSHOT_INTERVAL_MS).unref();maintenanceReminderTick().catch(console.error);setInterval(()=>maintenanceReminderTick().catch(console.error),60*60*1000).unref();dailySchedulePdfTick().catch(console.error);setInterval(()=>dailySchedulePdfTick().catch(console.error),60*1000).unref();}).catch(e=>console.error("Database init error",e));
