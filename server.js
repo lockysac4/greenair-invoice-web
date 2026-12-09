@@ -16,6 +16,7 @@ async function init(){
   await Q("create table if not exists ga_employees(id bigserial primary key,name text not null,position text not null default '',weekly_hours numeric(5,2) not null check(weekly_hours between 0 and 38),start_date date,balance_date date,annual_open numeric(12,2) not null default 0,personal_open numeric(12,2) not null default 0)");
   await Q("create table if not exists ga_employee_leave(id bigserial primary key,employee_id bigint not null references ga_employees(id),kind text not null check(kind in ('annual','personal')),leave_date date not null,hours numeric(5,2) not null check(hours>0 and hours<=24))");
   await Q("insert into ga_employees(name,position,weekly_hours,start_date) select 'Brayden Weeks','Air Conditioning & Refrigeration Apprentice',38,date '2026-01-06' where not exists(select 1 from ga_employees)");
+  await Q("update ga_employees set start_date=coalesce(start_date,date '2026-01-06'),balance_date=coalesce(start_date,date '2026-01-06') where name='Brayden Weeks' and balance_date is null and annual_open=0 and personal_open=0");
   // No automatic creation of sample or customer-specific invoices on startup.
   // Import data only via explicit authenticated import after backup review.
 }
@@ -917,7 +918,7 @@ app.post("/statements/:key",(req,res)=>A(req,res,async()=>{
 const employeeAdmin=async(req,res,next)=>{if(!req.session.user)return res.redirect("/login");const u=(await Q("select role from app_users where email=$1",[req.session.user.email])).rows[0];if(u?.role!=="admin")return res.sendStatus(403);res.set("Cache-Control","no-store");next();};
 const employeeDate=x=>typeof x==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
 const employeeNum=(x,max)=>typeof x==="string"&&x.trim()!==""&&Number.isFinite(Number(x))&&Number(x)>=0&&Number(x)<=max;
-const employeeToday=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"Australia/Adelaide",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+const employeeToday=()=>{const p=Object.fromEntries(new Intl.DateTimeFormat("en-AU",{timeZone:"Australia/Adelaide",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date()).map(x=>[x.type,x.value]));return p.year+"-"+p.month+"-"+p.day;};
 app.use("/employees",employeeAdmin);
 app.get("/employees",async(req,res)=>{
  const rows=(await Q("select *,start_date::text as start_day,balance_date::text as balance_day from ga_employees order by name")).rows;
