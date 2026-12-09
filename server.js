@@ -15,7 +15,7 @@ async function init(){
   if(!n&&process.env.ADMIN_EMAIL&&process.env.ADMIN_PASSWORD)await Q("insert into app_users(email,password_hash) values($1,$2)",[process.env.ADMIN_EMAIL.toLowerCase(),await bcrypt.hash(process.env.ADMIN_PASSWORD,12)]);
   await Q("create table if not exists ga_employees(id bigserial primary key,name text not null,position text not null default '',weekly_hours numeric(5,2) not null check(weekly_hours between 0 and 38),start_date date,balance_date date,annual_open numeric(12,2) not null default 0,personal_open numeric(12,2) not null default 0)");
   await Q("create table if not exists ga_employee_leave(id bigserial primary key,employee_id bigint not null references ga_employees(id),kind text not null check(kind in ('annual','personal')),leave_date date not null,hours numeric(5,2) not null check(hours>0 and hours<=24))");
-  await Q("insert into ga_employees(name,position,weekly_hours) select 'Brayden Weeks','Air Conditioning & Refrigeration Apprentice',38 where not exists(select 1 from ga_employees)");
+  await Q("insert into ga_employees(name,position,weekly_hours,start_date) select 'Brayden Weeks','Air Conditioning & Refrigeration Apprentice',38,date '2026-01-06' where not exists(select 1 from ga_employees)");
   // No automatic creation of sample or customer-specific invoices on startup.
   // Import data only via explicit authenticated import after backup review.
 }
