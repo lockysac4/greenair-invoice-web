@@ -20,6 +20,7 @@ async function init(){
   await Q("create table if not exists ga_employee_bookings(id bigserial primary key,employee_id bigint not null references ga_employees(id),created_at timestamptz not null default now())");
   await Q("alter table ga_employee_leave add column if not exists booking_id bigint references ga_employee_bookings(id)");
   await Q("alter table ga_employees add column if not exists email text not null default ''");
+  if(process.env.BRAYDEN_EMPLOYEE_EMAIL&&employeeEmailValid(process.env.BRAYDEN_EMPLOYEE_EMAIL))await Q("update ga_employees set email=$1 where name='Brayden Weeks' and email=''",[process.env.BRAYDEN_EMPLOYEE_EMAIL]);
   // No automatic creation of sample or customer-specific invoices on startup.
   // Import data only via explicit authenticated import after backup review.
 }
