@@ -608,8 +608,8 @@ app.post("/invoice/report/:id",(req,res)=>A(req,res,async()=>{
 
 const poolChemicalFields=[
  ["testDate","Test date","",40,"date"],["technician","Technician","",120,"text"],["waterBody","Pool / spa / location","",160,"text"],
- ["ph","pH","",40,"reading"],["freeChlorine","Free chlorine","ppm",40,"reading"],["totalChlorine","Total chlorine","ppm",40,"reading"],["combinedChlorine","Combined chlorine","ppm",40,"reading"],
- ["alkalinity","Total alkalinity","ppm",40,"reading"],["calciumHardness","Calcium hardness","ppm",40,"reading"],["stabiliser","Stabiliser (cyanuric acid)","ppm",40,"reading"],["salt","Salt","ppm",40,"reading"],["phosphates","Phosphates","ppb",40,"reading"],["temperature","Water temperature","°C",40,"reading"],
+ ["ph","pH","",40,"reading"],["freeChlorine","Free chlorine","ppm",40,"reading"],["totalChlorine","Total chlorine","ppm",40,"reading"],
+ ["alkalinity","Total alkalinity","ppm",40,"reading"],["stabiliser","Stabiliser (cyanuric acid)","ppm",40,"reading"],["salt","Salt","ppm",40,"reading"],["temperature","Water temperature","°C",40,"reading"],
  ["chemicalsAdded","Chemicals added / quantities","",2000,"notes"],["recommendations","Recommendations / follow-up","",2000,"notes"]
 ];
 function poolChemicalValues(value){
